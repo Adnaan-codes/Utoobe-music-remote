@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>YTM Remote</title>
+<style>
+  body{font-family:system-ui,sans-serif;background:#111;color:#eee;margin:0;padding:24px;max-width:420px;margin-inline:auto}
+  h1{font-size:18px;opacity:.7;font-weight:600}
+  #song{font-size:20px;margin:16px 0;min-height:28px}
+  .row{display:flex;gap:12px;justify-content:center;margin:16px 0}
+  button{background:#222;border:1px solid #444;color:#eee;padding:12px 18px;border-radius:8px;font-size:18px}
+  button:active{background:#333}
+  input[type=range]{width:100%}
+  input[type=text]{width:100%;padding:10px;border-radius:8px;border:1px solid #444;background:#1a1a1a;color:#eee;box-sizing:border-box;margin-top:20px}
+  select{width:100%;padding:10px;border-radius:8px;border:1px solid #444;background:#1a1a1a;color:#eee;margin-top:8px}
+  ul#results{list-style:none;padding:0;margin:12px 0 0}
+  ul#results li{padding:10px;border-bottom:1px solid #292929;display:flex;justify-content:space-between;align-items:center;gap:8px}
+  ul#results li .meta{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  ul#results li button{padding:6px 12px;font-size:14px}
+  h2{font-size:13px;opacity:.5;margin:20px 0 4px;text-transform:uppercase;letter-spacing:.05em}
+  #status{font-size:12px;opacity:.6;margin-top:24px;text-align:center}
+</style>
+</head>
+<body>
+<h1>YouTube Music Remote</h1>
+<div id="song">Connecting…</div>
+<input type="range" id="seek" min="0" max="100" value="0">
+<div class="row">
+  <button id="prev">⏮</button>
+  <button id="playpause">⏯</button>
+  <button id="next">⏭</button>
+</div>
+<div class="row">
+  <button id="shuffle">🔀 Shuffle</button>
+</div>
+
+<h2>Playlists</h2>
+<select id="playlist"><option value="">— none configured —</option></select>
+
+<h2>Search</h2>
+<input type="text" id="search" placeholder="Search for a song…">
+<ul id="results"></ul>
+
+<div id="status">Connecting…</div>
+
+<script>
+// ---- CONFIGURE THESE TWO VALUES before opening this file ----
+const RELAY_URL = 'wss://geek-household-folding-sims.trycloudflare.com/control';
+const CONTROL_TOKEN = 'k9szep5lvrdnu1ifytcxm04bjh2wag83';
+// ---------------------------------------------------------------
+
+let ws;
+function connect() {
+  ws = new WebSocket(`${RELAY_URL}?token=${CONTROL_TOKEN}`);
+  ws.onopen = () => setStatus('Connected to relay');
+  ws.onclose = () => { setStatus('Disconnected — retrying…'); setTimeout(connect, 3000); };
+  ws.onerror = () => setStatus('Connection error');
+  ws.onmessage = (ev) => {
+    const msg = JSON.parse(ev.data);
+    if (msg.type === 'agent-status') {
+      setStatus(msg.online ? 'Playback device online' : 'Playback device offline');
+    } else if (msg.type === 'state') {
+      if (msg.song) renderSong(msg.song);
+      if (msg.playlists) renderPlaylists(msg.playlists);
+    } else if (msg.type === 'response' && msg.data && msg.data.songs) {
+      renderResults(msg.data.songs);
+    } else if (msg.type === 'error') {
+      setStatus(msg.message);
+    }
+  };
+}
+
+function setStatus(text) { document.getElementById('status').textContent = text; }
+
+function renderSong(song) {
+  const title = song.title || song.name || '—';
+  const artist = song.artist || '';
+  document.getElementById('song').textContent = artist ? `${title} — ${artist}` : title;
+  if (typeof song.elapsedSeconds === 'number' && typeof song.songDuration === 'number' && song.songDuration > 0) {
+    const el = document.getElementById('seek');
+    el.max = song.songDuration;
+    if (!el.dragging) el.value = song.elapsedSeconds;
+  }
+}
+
+function renderPlaylists(names) {
+  const sel = document.getElementById('playlist');
+  const current = sel.value;
+  sel.innerHTML = '<option value="">— pick a playlist —</option>' +
+    names.map((n) => `<option value="${n}">${n}</option>`).join('');
+  if (names.includes(current)) sel.value = current;
+}
+
+function renderResults(songs) {
+  const list = document.getElementById('results');
+  list.innerHTML = '';
+  for (const s of songs) {
+    const li = document.createElement('li');
+    const meta = document.createElement('span');
+    meta.className = 'meta';
+    meta.textContent = s.artist ? `${s.title} — ${s.artist}` : s.title;
+    const btn = document.createElement('button');
+    btn.textContent = '▶︎';
+    btn.onclick = () => send('play-video', { videoId: s.videoId });
+    li.append(meta, btn);
+    list.appendChild(li);
+  }
+}
+
+function send(action, payload) {
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify({ type: 'command', id: Date.now(), action, payload }));
+  }
+}
+
+document.getElementById('playpause').onclick = () => send('play-pause');
+document.getElementById('next').onclick = () => send('next');
+document.getElementById('prev').onclick = () => send('previous');
+document.getElementById('shuffle').onclick = () => send('shuffle');
+
+document.getElementById('playlist').addEventListener('change', (e) => {
+  if (e.target.value) send('load-playlist', { name: e.target.value });
+});
+
+let searchTimer;
+document.getElementById('search').addEventListener('input', (e) => {
+  clearTimeout(searchTimer);
+  const q = e.target.value.trim();
+  if (!q) { document.getElementById('results').innerHTML = ''; return; }
+  searchTimer = setTimeout(() => send('search', { query: q }), 400);
+});
+
+const seek = document.getElementById('seek');
+seek.addEventListener('mousedown', () => seek.dragging = true);
+seek.addEventListener('touchstart', () => seek.dragging = true);
+seek.addEventListener('change', () => {
+  send('seek', { seconds: Number(seek.value) });
+  seek.dragging = false;
+});
+
+connect();
+</script>
+</body>
+</html>

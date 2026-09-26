@@ -35,6 +35,13 @@
   <button id="shuffle">🔀 Shuffle</button>
 </div>
 
+<h2>Volume</h2>
+<div class="row" style="align-items:center;gap:10px">
+  <span>🔈</span>
+  <input type="range" id="volume" min="0" max="100" value="50" style="flex:1">
+  <span>🔊</span>
+</div>
+
 <h2>Playlists</h2>
 <select id="playlist"><option value="">— none configured —</option></select>
 
@@ -63,6 +70,10 @@ function connect() {
     } else if (msg.type === 'state') {
       if (msg.song) renderSong(msg.song);
       if (msg.playlists) renderPlaylists(msg.playlists);
+      if (msg.volume && typeof msg.volume.state === 'number') {
+        const vol = document.getElementById('volume');
+        if (!vol.dragging) vol.value = msg.volume.state;
+      }
     } else if (msg.type === 'response' && msg.data && msg.data.songs) {
       renderResults(msg.data.songs);
     } else if (msg.type === 'error') {
@@ -130,6 +141,12 @@ document.getElementById('search').addEventListener('input', (e) => {
   if (!q) { document.getElementById('results').innerHTML = ''; return; }
   searchTimer = setTimeout(() => send('search', { query: q }), 400);
 });
+
+const volume = document.getElementById('volume');
+volume.addEventListener('mousedown', () => volume.dragging = true);
+volume.addEventListener('touchstart', () => volume.dragging = true);
+volume.addEventListener('input', () => send('volume', { level: Number(volume.value) }));
+volume.addEventListener('change', () => volume.dragging = false);
 
 const seek = document.getElementById('seek');
 seek.addEventListener('mousedown', () => seek.dragging = true);

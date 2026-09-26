@@ -33,6 +33,7 @@ const ACTIONS = {
   previous: { method: 'POST', path: '/previous' },
   seek: { method: 'POST', path: '/seek-to', body: (p) => ({ seconds: p.seconds }) },
   volume: { method: 'POST', path: '/volume', body: (p) => ({ volume: p.level }) },
+  'get-volume': { method: 'GET', path: '/volume' },
   shuffle: { method: 'POST', path: '/shuffle' },
   'get-song': { method: 'GET', path: '/song' },
   'get-queue': { method: 'GET', path: '/queue' },
@@ -111,10 +112,14 @@ async function handleCommand(action, payload) {
 
   if (action === 'play-video') {
     // Queue it right after whatever's currently playing, then skip to it.
+    // Pear Desktop applies the queue-add asynchronously over IPC, so without
+    // a short pause here, "next" can arrive before the add has landed and
+    // just skips to whatever was already queued instead of the new song.
     await callYtm('POST', '/queue', {
       videoId: payload.videoId,
       insertPosition: 'INSERT_AFTER_CURRENT_VIDEO',
     });
+    await new Promise((resolve) => setTimeout(resolve, 400));
     return callYtm('POST', '/next');
   }
 
@@ -179,9 +184,11 @@ setInterval(async () => {
   if (controllers.size === 0) return;
   try {
     const song = await callYtm('GET', '/song');
+    const volume = await callYtm('GET', '/volume');
     const payload = JSON.stringify({
       type: 'state',
       song: song.data,
+      volume: volume.ok ? volume.data : undefined,
       playlists: Object.keys(PRESET_PLAYLISTS),
     });
     for (const c of controllers) {
