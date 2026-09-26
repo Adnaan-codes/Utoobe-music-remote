@@ -17,37 +17,44 @@ if (!CONTROL_TOKEN) {
   process.exit(1);
 }
 
-// Maps controller actions to the local Pear Desktop API.
-// Open http://localhost:26538/swagger on this machine to confirm exact
-// paths for your installed version and adjust this table if needed.
+// EDIT THIS to define your own quick-access "playlists".
+// Each is just a hand-picked list of video IDs (find them via the search
+// box - each result includes its video ID) that get queued up in order
+// when you tap that playlist's button on the controller.
+const PRESET_PLAYLISTS = {
+  // 'Chill mix': ['dQw4w9WgXcQ', 'xvFZjo5PgG0'],
+};
+
+// Maps simple controller actions to the local Pear Desktop API.
+// Confirmed against pear-devs/pear-desktop's api-server source.
 const ACTIONS = {
   'play-pause': { method: 'POST', path: '/toggle-play' },
   next: { method: 'POST', path: '/next' },
   previous: { method: 'POST', path: '/previous' },
-  seek: { method: 'POST', path: '/seek', body: (p) => ({ seconds: p.seconds }) },
+  seek: { method: 'POST', path: '/seek-to', body: (p) => ({ seconds: p.seconds }) },
   volume: { method: 'POST', path: '/volume', body: (p) => ({ volume: p.level }) },
   shuffle: { method: 'POST', path: '/shuffle' },
   'get-song': { method: 'GET', path: '/song' },
   'get-queue': { method: 'GET', path: '/queue' },
+  'clear-queue': { method: 'DELETE', path: '/queue' },
+  'set-queue-index': { method: 'PATCH', path: '/queue', body: (p) => ({ index: p.index }) },
   'queue-add': {
     method: 'POST',
     path: '/queue',
-    body: (p) => ({ videoId: p.videoId, insertPosition: 'INSERT_AFTER_CURRENT_VIDEO' }),
+    body: (p) => ({ videoId: p.videoId, insertPosition: p.insertPosition || 'INSERT_AT_END' }),
   },
 };
 
-async function callYtm(action, payload) {
-  const def = ACTIONS[action];
-  if (!def) throw new Error(`Unknown action: ${action}`);
+async function callYtm(method, path, body) {
   const opts = {
-    method: def.method,
+    method,
     headers: {
       'Content-Type': 'application/json',
       ...(YTM_TOKEN ? { Authorization: `Bearer ${YTM_TOKEN}` } : {}),
     },
   };
-  if (def.body) opts.body = JSON.stringify(def.body(payload || {}));
-  const res = await fetch(YTM_BASE + def.path, opts);
+  if (body !== undefined) opts.body = JSON.stringify(body);
+  const res = await fetch(YTM_BASE + path, opts);
   const text = await res.text();
   let data;
   try {
@@ -56,6 +63,77 @@ async function callYtm(action, payload) {
     data = text;
   }
   return { ok: res.ok, status: res.status, data };
+}
+
+// Pulls a flat list of {videoId, title, artist} out of YouTube's raw,
+// deeply-nested internal search response. YouTube's exact shape can shift,
+// so this walks the whole tree looking for musicResponsiveListItemRenderer
+// nodes rather than assuming one fixed path.
+function extractSongsFromSearch(payload, limit = 20) {
+  const results = [];
+  function walk(node) {
+    if (results.length >= limit || node == null || typeof node !== 'object') return;
+    if (Array.isArray(node)) {
+      for (const item of node) walk(item);
+      return;
+    }
+    const r = node.musicResponsiveListItemRenderer;
+    if (r) {
+      const videoId =
+        r.playlistItemData?.videoId ||
+        r.overlay?.musicItemThumbnailOverlayRenderer?.content?.musicPlayButtonRenderer
+          ?.playNavigationEndpoint?.watchEndpoint?.videoId;
+      if (videoId) {
+        const cols = r.flexColumns || [];
+        const textOf = (c) =>
+          c?.musicResponsiveListItemFlexColumnRenderer?.text?.runs
+            ?.map((run) => run.text)
+            .join('') || '';
+        results.push({
+          videoId,
+          title: textOf(cols[0]) || 'Unknown title',
+          artist: textOf(cols[1]) || '',
+        });
+      }
+    }
+    for (const key of Object.keys(node)) walk(node[key]);
+  }
+  walk(payload);
+  return results;
+}
+
+async function handleCommand(action, payload) {
+  if (action === 'search') {
+    const { ok, status, data } = await callYtm('POST', '/search', { query: payload.query });
+    if (!ok) return { ok, status, data };
+    return { ok: true, status, data: { songs: extractSongsFromSearch(data) } };
+  }
+
+  if (action === 'play-video') {
+    // Queue it right after whatever's currently playing, then skip to it.
+    await callYtm('POST', '/queue', {
+      videoId: payload.videoId,
+      insertPosition: 'INSERT_AFTER_CURRENT_VIDEO',
+    });
+    return callYtm('POST', '/next');
+  }
+
+  if (action === 'load-playlist') {
+    const ids = PRESET_PLAYLISTS[payload.name];
+    if (!ids || ids.length === 0) {
+      return { ok: false, status: 404, data: { error: `Unknown playlist: ${payload.name}` } };
+    }
+    await callYtm('DELETE', '/queue');
+    for (const videoId of ids) {
+      await callYtm('POST', '/queue', { videoId, insertPosition: 'INSERT_AT_END' });
+    }
+    await callYtm('PATCH', '/queue', { index: 0 });
+    return callYtm('POST', '/play');
+  }
+
+  const def = ACTIONS[action];
+  if (!def) throw new Error(`Unknown action: ${action}`);
+  return callYtm(def.method, def.path, def.body ? def.body(payload || {}) : undefined);
 }
 
 const server = http.createServer((req, res) => {
@@ -88,7 +166,7 @@ wss.on('connection', (ws) => {
     }
     if (msg.type !== 'command') return;
     try {
-      const result = await callYtm(msg.action, msg.payload);
+      const result = await handleCommand(msg.action, msg.payload || {});
       ws.send(JSON.stringify({ type: 'response', id: msg.id, ...result }));
     } catch (err) {
       ws.send(JSON.stringify({ type: 'response', id: msg.id, ok: false, error: err.message }));
@@ -100,8 +178,12 @@ wss.on('connection', (ws) => {
 setInterval(async () => {
   if (controllers.size === 0) return;
   try {
-    const song = await callYtm('get-song');
-    const payload = JSON.stringify({ type: 'state', song: song.data });
+    const song = await callYtm('GET', '/song');
+    const payload = JSON.stringify({
+      type: 'state',
+      song: song.data,
+      playlists: Object.keys(PRESET_PLAYLISTS),
+    });
     for (const c of controllers) {
       if (c.readyState === c.OPEN) c.send(payload);
     }
