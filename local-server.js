@@ -103,6 +103,41 @@ function extractSongsFromSearch(payload, limit = 20) {
   return results;
 }
 
+// Pulls video IDs out of the queue response, in queue order, so we can find
+// exactly where a just-added song landed instead of guessing with "next".
+function extractQueueVideoIds(data) {
+  const items = data?.items || [];
+  return items.map((item) => {
+    const r =
+      item.playlistPanelVideoRenderer ||
+      item.playlistPanelVideoWrapperRenderer?.primaryRenderer?.playlistPanelVideoRenderer;
+    return r?.videoId;
+  });
+}
+
+let playVideoQueue = Promise.resolve();
+
+function playVideo(videoId) {
+  const request = playVideoQueue.then(async () => {
+    await callYtm('POST', '/queue', {
+      videoId,
+      insertPosition: 'INSERT_AFTER_CURRENT_VIDEO',
+    });
+
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      const queueRes = await callYtm('GET', '/queue');
+      const ids = extractQueueVideoIds(queueRes.data);
+      const index = ids.indexOf(videoId);
+      if (index !== -1) return callYtm('PATCH', '/queue', { index });
+    }
+
+    throw new Error(`Song ${videoId} was not added to the queue`);
+  });
+  playVideoQueue = request.catch(() => {});
+  return request;
+}
+
 async function handleCommand(action, payload) {
   if (action === 'search') {
     const { ok, status, data } = await callYtm('POST', '/search', { query: payload.query });
@@ -111,16 +146,7 @@ async function handleCommand(action, payload) {
   }
 
   if (action === 'play-video') {
-    // Queue it right after whatever's currently playing, then skip to it.
-    // Pear Desktop applies the queue-add asynchronously over IPC, so without
-    // a short pause here, "next" can arrive before the add has landed and
-    // just skips to whatever was already queued instead of the new song.
-    await callYtm('POST', '/queue', {
-      videoId: payload.videoId,
-      insertPosition: 'INSERT_AFTER_CURRENT_VIDEO',
-    });
-    await new Promise((resolve) => setTimeout(resolve, 400));
-    return callYtm('POST', '/next');
+    return playVideo(payload.videoId);
   }
 
   if (action === 'load-playlist') {
