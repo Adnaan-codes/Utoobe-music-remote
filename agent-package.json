@@ -1,0 +1,15 @@
+{
+  "name": "ytm-remote-agent",
+  "version": "1.0.0",
+  "description": "Bridges the cloud relay to the local Pear Desktop (th-ch/youtube-music) API",
+  "main": "agent.js",
+  "scripts": {
+    "start": "node agent.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}
