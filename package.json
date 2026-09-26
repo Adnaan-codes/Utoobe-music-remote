@@ -1,0 +1,15 @@
+{
+  "name": "ytm-remote-local-server",
+  "version": "1.0.0",
+  "description": "Local control server for YouTube Music remote, exposed via Cloudflare Tunnel",
+  "main": "local-server.js",
+  "scripts": {
+    "start": "node local-server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}
