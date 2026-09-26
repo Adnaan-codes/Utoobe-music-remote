@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>YTM Remote</title>
+<style>
+  body{font-family:system-ui,sans-serif;background:#111;color:#eee;margin:0;padding:24px;max-width:420px;margin-inline:auto}
+  h1{font-size:18px;opacity:.7;font-weight:600}
+  #song{font-size:20px;margin:16px 0;min-height:28px}
+  .row{display:flex;gap:12px;justify-content:center;margin:16px 0}
+  button{background:#222;border:1px solid #444;color:#eee;padding:12px 18px;border-radius:8px;font-size:18px}
+  button:active{background:#333}
+  input[type=range]{width:100%}
+  input[type=text]{width:100%;padding:10px;border-radius:8px;border:1px solid #444;background:#1a1a1a;color:#eee;box-sizing:border-box;margin-top:12px}
+  #status{font-size:12px;opacity:.6;margin-top:24px;text-align:center}
+</style>
+</head>
+<body>
+<h1>YouTube Music Remote</h1>
+<div id="song">Connecting…</div>
+<input type="range" id="seek" min="0" max="100" value="0">
+<div class="row">
+  <button id="prev">⏮</button>
+  <button id="playpause">⏯</button>
+  <button id="next">⏭</button>
+</div>
+<div class="row">
+  <button id="shuffle">🔀 Shuffle</button>
+</div>
+<input type="text" id="search" placeholder="Search (needs wiring — see notes in chat)">
+<div id="status">Connecting…</div>
+
+<script>
+// ---- CONFIGURE THESE TWO VALUES before opening this file ----
+const RELAY_URL = 'wss://YOUR-RELAY-HOST/control';
+const CONTROL_TOKEN = 'YOUR-CONTROL-TOKEN';
+// ---------------------------------------------------------------
+
+let ws;
+function connect() {
+  ws = new WebSocket(`${RELAY_URL}?token=${CONTROL_TOKEN}`);
+  ws.onopen = () => setStatus('Connected to relay');
+  ws.onclose = () => { setStatus('Disconnected — retrying…'); setTimeout(connect, 3000); };
+  ws.onerror = () => setStatus('Connection error');
+  ws.onmessage = (ev) => {
+    const msg = JSON.parse(ev.data);
+    if (msg.type === 'agent-status') {
+      setStatus(msg.online ? 'Playback device online' : 'Playback device offline');
+    } else if (msg.type === 'state' && msg.song) {
+      renderSong(msg.song);
+    } else if (msg.type === 'error') {
+      setStatus(msg.message);
+    }
+  };
+}
+
+function setStatus(text) { document.getElementById('status').textContent = text; }
+
+function renderSong(song) {
+  const title = song.title || song.name || '—';
+  const artist = song.artist || '';
+  document.getElementById('song').textContent = artist ? `${title} — ${artist}` : title;
+  if (typeof song.elapsedSeconds === 'number' && typeof song.songDuration === 'number' && song.songDuration > 0) {
+    const el = document.getElementById('seek');
+    el.max = song.songDuration;
+    if (!el.dragging) el.value = song.elapsedSeconds;
+  }
+}
+
+function send(action, payload) {
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify({ type: 'command', id: Date.now(), action, payload }));
+  }
+}
+
+document.getElementById('playpause').onclick = () => send('play-pause');
+document.getElementById('next').onclick = () => send('next');
+document.getElementById('prev').onclick = () => send('previous');
+document.getElementById('shuffle').onclick = () => send('shuffle');
+
+const seek = document.getElementById('seek');
+seek.addEventListener('mousedown', () => seek.dragging = true);
+seek.addEventListener('touchstart', () => seek.dragging = true);
+seek.addEventListener('change', () => {
+  send('seek', { seconds: Number(seek.value) });
+  seek.dragging = false;
+});
+
+connect();
+</script>
+</body>
+</html>
