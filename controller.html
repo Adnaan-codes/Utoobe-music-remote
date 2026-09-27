@@ -6,7 +6,8 @@
 <title>YTM Remote</title>
 <style>
   body{font-family:system-ui,sans-serif;background:#111;color:#eee;margin:0;padding:24px;max-width:420px;margin-inline:auto}
-  h1{font-size:18px;opacity:.7;font-weight:600}
+  h1{font-size:18px;opacity:.7;font-weight:600;display:flex;justify-content:space-between;align-items:center}
+  h1 button{background:none;border:none;color:#eee;font-size:18px;padding:4px;opacity:.6}
   #song{font-size:20px;margin:16px 0;min-height:28px}
   .row{display:flex;gap:12px;justify-content:center;margin:16px 0}
   button{background:#222;border:1px solid #444;color:#eee;padding:12px 18px;border-radius:8px;font-size:18px}
@@ -20,10 +21,29 @@
   ul#results li button{padding:6px 12px;font-size:14px}
   h2{font-size:13px;opacity:.5;margin:20px 0 4px;text-transform:uppercase;letter-spacing:.05em}
   #status{font-size:12px;opacity:.6;margin-top:24px;text-align:center}
+  #app{display:none}
+  #settings label{font-size:12px;opacity:.6;display:block;margin-top:14px}
+  #settings input{margin-top:4px}
+  #settings .row{margin-top:20px}
+  #settingsError{color:#f66;font-size:13px;margin-top:12px;min-height:16px}
 </style>
 </head>
 <body>
-<h1>YouTube Music Remote</h1>
+<h1>YouTube Music Remote <button id="settingsBtn" title="Settings">⚙️</button></h1>
+
+<div id="settings">
+  <p style="font-size:13px;opacity:.7">Paste in the address and token from your own relay/local-server setup. This is saved only on this device.</p>
+  <label for="urlInput">Server address — paste exactly what cloudflared/your host gave you</label>
+  <input type="text" id="urlInput" placeholder="https://your-tunnel-host.trycloudflare.com">
+  <label for="tokenInput">Control token</label>
+  <input type="text" id="tokenInput" placeholder="your-control-token">
+  <div class="row">
+    <button id="saveBtn">Save &amp; Connect</button>
+  </div>
+  <div id="settingsError"></div>
+</div>
+
+<div id="app">
 <div id="song">Connecting…</div>
 <input type="range" id="seek" min="0" max="100" value="0">
 <div class="row">
@@ -50,15 +70,72 @@
 <ul id="results"></ul>
 
 <div id="status">Connecting…</div>
+</div>
 
 <script>
-// ---- CONFIGURE THESE TWO VALUES before opening this file ----
-const RELAY_URL = 'wss://geek-household-folding-sims.trycloudflare.com/control';
-const CONTROL_TOKEN = 'k9szep5lvrdnu1ifytcxm04bjh2wag83';
-// ---------------------------------------------------------------
-
 let ws;
+let RELAY_URL = '';
+let CONTROL_TOKEN = '';
+
+function loadSavedConfig() {
+  try {
+    RELAY_URL = localStorage.getItem('ytm_relay_url') || '';
+    CONTROL_TOKEN = localStorage.getItem('ytm_control_token') || '';
+  } catch {
+    // localStorage unavailable (e.g. private browsing) - just use the in-memory blanks
+  }
+}
+
+function showSettings(show) {
+  document.getElementById('settings').style.display = show ? 'block' : 'none';
+  document.getElementById('app').style.display = show ? 'none' : 'block';
+}
+
+document.getElementById('settingsBtn').onclick = () => {
+  document.getElementById('urlInput').value = RELAY_URL;
+  document.getElementById('tokenInput').value = CONTROL_TOKEN;
+  document.getElementById('settingsError').textContent = '';
+  showSettings(true);
+};
+
+function normalizeRelayUrl(input) {
+  let url = input.trim();
+  if (!url) return null;
+  // Accept whatever cloudflared / the browser address bar gives you.
+  url = url.replace(/^http:\/\//i, 'ws://').replace(/^https:\/\//i, 'wss://');
+  if (!/^wss?:\/\//i.test(url)) return null;
+  url = url.replace(/\/+$/, ''); // strip trailing slash(es)
+  if (!/\/control$/i.test(url)) url += '/control';
+  return url;
+}
+
+document.getElementById('saveBtn').onclick = () => {
+  const rawUrl = document.getElementById('urlInput').value;
+  const token = document.getElementById('tokenInput').value.trim();
+  const url = normalizeRelayUrl(rawUrl);
+  if (!url) {
+    document.getElementById('settingsError').textContent = 'Paste the address your tunnel gave you (e.g. https://something.trycloudflare.com).';
+    return;
+  }
+  if (!token) {
+    document.getElementById('settingsError').textContent = 'Enter the control token too.';
+    return;
+  }
+  RELAY_URL = url;
+  CONTROL_TOKEN = token;
+  try {
+    localStorage.setItem('ytm_relay_url', RELAY_URL);
+    localStorage.setItem('ytm_control_token', CONTROL_TOKEN);
+  } catch {
+    // ignore - values still work for this session even if they can't be saved
+  }
+  showSettings(false);
+  if (ws) ws.close();
+  connect();
+};
+
 function connect() {
+  if (!RELAY_URL || !CONTROL_TOKEN) { showSettings(true); return; }
   ws = new WebSocket(`${RELAY_URL}?token=${CONTROL_TOKEN}`);
   ws.onopen = () => setStatus('Connected to relay');
   ws.onclose = () => { setStatus('Disconnected — retrying…'); setTimeout(connect, 3000); };
@@ -156,7 +233,13 @@ seek.addEventListener('change', () => {
   seek.dragging = false;
 });
 
-connect();
+loadSavedConfig();
+if (RELAY_URL && CONTROL_TOKEN) {
+  showSettings(false);
+  connect();
+} else {
+  showSettings(true);
+}
 </script>
 </body>
 </html>
