@@ -44,6 +44,7 @@
 </div>
 
 <div id="app">
+<img id="albumArt" style="width:100%;border-radius:10px;display:none;object-fit:cover;aspect-ratio:1/1" alt="">
 <div id="song">Connecting…</div>
 <input type="range" id="seek" min="0" max="100" value="0">
 <div class="row">
@@ -165,6 +166,14 @@ function renderSong(song) {
   const title = song.title || song.name || '—';
   const artist = song.artist || '';
   document.getElementById('song').textContent = artist ? `${title} — ${artist}` : title;
+  const art = document.getElementById('albumArt');
+  const artUrl = song.imageSrc || song.image || song.thumbnail || song.cover;
+  if (artUrl) {
+    if (art.src !== artUrl) art.src = artUrl;
+    art.style.display = 'block';
+  } else {
+    art.style.display = 'none';
+  }
   if (typeof song.elapsedSeconds === 'number' && typeof song.songDuration === 'number' && song.songDuration > 0) {
     const el = document.getElementById('seek');
     el.max = song.songDuration;
@@ -185,8 +194,15 @@ function renderResults(songs) {
   list.innerHTML = '';
   for (const s of songs) {
     const li = document.createElement('li');
+    if (s.thumbnail) {
+      const img = document.createElement('img');
+      img.src = s.thumbnail;
+      img.style.cssText = 'width:44px;height:44px;border-radius:6px;object-fit:cover;flex-shrink:0';
+      li.appendChild(img);
+    }
     const meta = document.createElement('span');
     meta.className = 'meta';
+    meta.style.flex = '1';
     meta.textContent = s.artist ? `${s.title} — ${s.artist}` : s.title;
     const btn = document.createElement('button');
     btn.textContent = '▶︎';

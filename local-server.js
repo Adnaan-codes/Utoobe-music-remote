@@ -90,10 +90,16 @@ function extractSongsFromSearch(payload, limit = 20) {
           c?.musicResponsiveListItemFlexColumnRenderer?.text?.runs
             ?.map((run) => run.text)
             .join('') || '';
+        const thumbs = r.thumbnail?.musicThumbnailRenderer?.thumbnail?.thumbnails;
+        const thumbnail =
+          thumbs && thumbs.length
+            ? thumbs.reduce((biggest, t) => (t.width > biggest.width ? t : biggest)).url
+            : null;
         results.push({
           videoId,
           title: textOf(cols[0]) || 'Unknown title',
           artist: textOf(cols[1]) || '',
+          thumbnail,
         });
       }
     }
@@ -115,29 +121,6 @@ function extractQueueVideoIds(data) {
   });
 }
 
-let playVideoQueue = Promise.resolve();
-
-function playVideo(videoId) {
-  const request = playVideoQueue.then(async () => {
-    await callYtm('POST', '/queue', {
-      videoId,
-      insertPosition: 'INSERT_AFTER_CURRENT_VIDEO',
-    });
-
-    for (let attempt = 0; attempt < 10; attempt += 1) {
-      await new Promise((resolve) => setTimeout(resolve, 100));
-      const queueRes = await callYtm('GET', '/queue');
-      const ids = extractQueueVideoIds(queueRes.data);
-      const index = ids.indexOf(videoId);
-      if (index !== -1) return callYtm('PATCH', '/queue', { index });
-    }
-
-    throw new Error(`Song ${videoId} was not added to the queue`);
-  });
-  playVideoQueue = request.catch(() => {});
-  return request;
-}
-
 async function handleCommand(action, payload) {
   if (action === 'search') {
     const { ok, status, data } = await callYtm('POST', '/search', { query: payload.query });
@@ -146,7 +129,22 @@ async function handleCommand(action, payload) {
   }
 
   if (action === 'play-video') {
-    return playVideo(payload.videoId);
+    await callYtm('POST', '/queue', {
+      videoId: payload.videoId,
+      insertPosition: 'INSERT_AFTER_CURRENT_VIDEO',
+    });
+    // Give Pear Desktop's IPC a moment to actually apply the insert before
+    // we read the queue back.
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    const queueRes = await callYtm('GET', '/queue');
+    const ids = extractQueueVideoIds(queueRes.data);
+    const index = ids.indexOf(payload.videoId);
+    if (index === -1) {
+      // Couldn't find it in the queue (unexpected shape/timing) - fall back
+      // to the old behavior rather than doing nothing.
+      return callYtm('POST', '/next');
+    }
+    return callYtm('PATCH', '/queue', { index });
   }
 
   if (action === 'load-playlist') {
