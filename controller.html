@@ -17,7 +17,7 @@
   select{width:100%;padding:10px;border-radius:8px;border:1px solid #444;background:#1a1a1a;color:#eee;margin-top:8px}
   ul#results{list-style:none;padding:0;margin:12px 0 0}
   ul#results li{padding:10px;border-bottom:1px solid #292929;display:flex;justify-content:space-between;align-items:center;gap:8px}
-  ul#results li .meta{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  ul#results li .meta{flex:1;min-width:0}
   ul#results li button{padding:6px 12px;font-size:14px}
   h2{font-size:13px;opacity:.5;margin:20px 0 4px;text-transform:uppercase;letter-spacing:.05em}
   #status{font-size:12px;opacity:.6;margin-top:24px;text-align:center}
@@ -47,6 +47,10 @@
 <img id="albumArt" style="width:100%;border-radius:10px;display:none;object-fit:cover;aspect-ratio:1/1" alt="">
 <div id="song">Connecting…</div>
 <input type="range" id="seek" min="0" max="100" value="0">
+<div id="time" style="display:flex;justify-content:space-between;font-size:12px;opacity:.6;margin-top:2px">
+  <span id="timeElapsed">0:00</span>
+  <span id="timeTotal">0:00</span>
+</div>
 <div class="row">
   <button id="prev">⏮</button>
   <button id="playpause">⏯</button>
@@ -62,9 +66,6 @@
   <input type="range" id="volume" min="0" max="100" value="50" style="flex:1">
   <span>🔊</span>
 </div>
-
-<h2>Playlists</h2>
-<select id="playlist"><option value="">— none configured —</option></select>
 
 <h2>Search</h2>
 <input type="text" id="search" placeholder="Search for a song…">
@@ -147,10 +148,11 @@ function connect() {
       setStatus(msg.online ? 'Playback device online' : 'Playback device offline');
     } else if (msg.type === 'state') {
       if (msg.song) renderSong(msg.song);
-      if (msg.playlists) renderPlaylists(msg.playlists);
       if (msg.volume && typeof msg.volume.state === 'number') {
         const vol = document.getElementById('volume');
-        if (!vol.dragging) vol.value = msg.volume.state;
+        if (!vol.dragging) {
+          vol.value = Math.round(rawToDisplayVolume(msg.volume.state));
+        }
       }
     } else if (msg.type === 'response' && msg.data && msg.data.songs) {
       renderResults(msg.data.songs);
@@ -161,6 +163,13 @@ function connect() {
 }
 
 function setStatus(text) { document.getElementById('status').textContent = text; }
+
+function formatTime(totalSeconds) {
+  const s = Math.max(0, Math.round(totalSeconds || 0));
+  const m = Math.floor(s / 60);
+  const sec = s % 60;
+  return `${m}:${sec.toString().padStart(2, '0')}`;
+}
 
 function renderSong(song) {
   const title = song.title || song.name || '—';
@@ -177,16 +186,12 @@ function renderSong(song) {
   if (typeof song.elapsedSeconds === 'number' && typeof song.songDuration === 'number' && song.songDuration > 0) {
     const el = document.getElementById('seek');
     el.max = song.songDuration;
-    if (!el.dragging) el.value = song.elapsedSeconds;
+    if (!el.dragging) {
+      el.value = song.elapsedSeconds;
+      document.getElementById('timeElapsed').textContent = formatTime(song.elapsedSeconds);
+    }
+    document.getElementById('timeTotal').textContent = formatTime(song.songDuration);
   }
-}
-
-function renderPlaylists(names) {
-  const sel = document.getElementById('playlist');
-  const current = sel.value;
-  sel.innerHTML = '<option value="">— pick a playlist —</option>' +
-    names.map((n) => `<option value="${n}">${n}</option>`).join('');
-  if (names.includes(current)) sel.value = current;
 }
 
 function renderResults(songs) {
@@ -200,10 +205,15 @@ function renderResults(songs) {
       img.style.cssText = 'width:44px;height:44px;border-radius:6px;object-fit:cover;flex-shrink:0';
       li.appendChild(img);
     }
-    const meta = document.createElement('span');
+    const meta = document.createElement('div');
     meta.className = 'meta';
-    meta.style.flex = '1';
-    meta.textContent = s.artist ? `${s.title} — ${s.artist}` : s.title;
+    const titleLine = document.createElement('div');
+    titleLine.style.cssText = 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
+    titleLine.textContent = s.artist ? `${s.title} — ${s.artist}` : s.title;
+    const typeLine = document.createElement('div');
+    typeLine.style.cssText = 'font-size:11px;opacity:.55;margin-top:2px';
+    typeLine.textContent = s.type === 'video' ? '🎬 Video' : '🎵 Song';
+    meta.append(titleLine, typeLine);
     const btn = document.createElement('button');
     btn.textContent = '▶︎';
     btn.onclick = () => send('play-video', { videoId: s.videoId });
@@ -223,10 +233,6 @@ document.getElementById('next').onclick = () => send('next');
 document.getElementById('prev').onclick = () => send('previous');
 document.getElementById('shuffle').onclick = () => send('shuffle');
 
-document.getElementById('playlist').addEventListener('change', (e) => {
-  if (e.target.value) send('load-playlist', { name: e.target.value });
-});
-
 let searchTimer;
 document.getElementById('search').addEventListener('input', (e) => {
   clearTimeout(searchTimer);
@@ -235,19 +241,46 @@ document.getElementById('search').addEventListener('input', (e) => {
   searchTimer = setTimeout(() => send('search', { query: q }), 400);
 });
 
+// Pear Desktop's volume setter and getter turned out to use different
+// scales - sending 50 plays back correctly, but reading it back afterward
+// reports something like 20. These points were measured directly (set X,
+// see what the readback reports) so we can invert the curve and convert
+// a raw readback back into the value that actually produced it.
+const VOLUME_CURVE = [
+  [0, 0], [1, 0], [10, 2], [20, 5], [30, 8], [40, 13], [50, 20],
+  [60, 29], [70, 40], [80, 55], [90, 74], [99, 97], [100, 100],
+];
+
+function rawToDisplayVolume(raw) {
+  if (raw <= VOLUME_CURVE[0][1]) return VOLUME_CURVE[0][0];
+  for (let i = 1; i < VOLUME_CURVE.length; i++) {
+    const [x0, y0] = VOLUME_CURVE[i - 1];
+    const [x1, y1] = VOLUME_CURVE[i];
+    if (raw <= y1) {
+      if (y1 === y0) return x1;
+      const t = (raw - y0) / (y1 - y0);
+      return x0 + t * (x1 - x0);
+    }
+  }
+  return 100;
+}
+
+const seek = document.getElementById('seek');
+seek.addEventListener('mousedown', () => seek.dragging = true);
+seek.addEventListener('touchstart', () => seek.dragging = true);
+seek.addEventListener('input', () => {
+  document.getElementById('timeElapsed').textContent = formatTime(Number(seek.value));
+});
+seek.addEventListener('change', () => {
+  send('seek', { seconds: Number(seek.value) });
+  seek.dragging = false;
+});
+
 const volume = document.getElementById('volume');
 volume.addEventListener('mousedown', () => volume.dragging = true);
 volume.addEventListener('touchstart', () => volume.dragging = true);
 volume.addEventListener('input', () => send('volume', { level: Number(volume.value) }));
 volume.addEventListener('change', () => volume.dragging = false);
-
-const seek = document.getElementById('seek');
-seek.addEventListener('mousedown', () => seek.dragging = true);
-seek.addEventListener('touchstart', () => seek.dragging = true);
-seek.addEventListener('change', () => {
-  send('seek', { seconds: Number(seek.value) });
-  seek.dragging = false;
-});
 
 loadSavedConfig();
 if (RELAY_URL && CONTROL_TOKEN) {

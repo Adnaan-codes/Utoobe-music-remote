@@ -17,14 +17,6 @@ if (!CONTROL_TOKEN) {
   process.exit(1);
 }
 
-// EDIT THIS to define your own quick-access "playlists".
-// Each is just a hand-picked list of video IDs (find them via the search
-// box - each result includes its video ID) that get queued up in order
-// when you tap that playlist's button on the controller.
-const PRESET_PLAYLISTS = {
-  // 'Chill mix': ['dQw4w9WgXcQ', 'xvFZjo5PgG0'],
-};
-
 // Maps simple controller actions to the local Pear Desktop API.
 // Confirmed against pear-devs/pear-desktop's api-server source.
 const ACTIONS = {
@@ -90,6 +82,15 @@ function extractSongsFromSearch(payload, limit = 20) {
           c?.musicResponsiveListItemFlexColumnRenderer?.text?.runs
             ?.map((run) => run.text)
             .join('') || '';
+        const subtitleRuns = cols[1]?.musicResponsiveListItemFlexColumnRenderer?.text?.runs || [];
+        const category = (subtitleRuns[0]?.text || '').trim();
+        const type = /video/i.test(category) ? 'video' : 'song';
+        const artist = subtitleRuns
+          .slice(1)
+          .map((run) => run.text)
+          .join('')
+          .replace(/^\s*•\s*/, '')
+          .trim();
         const thumbs = r.thumbnail?.musicThumbnailRenderer?.thumbnail?.thumbnails;
         const thumbnail =
           thumbs && thumbs.length
@@ -98,7 +99,8 @@ function extractSongsFromSearch(payload, limit = 20) {
         results.push({
           videoId,
           title: textOf(cols[0]) || 'Unknown title',
-          artist: textOf(cols[1]) || '',
+          artist,
+          type,
           thumbnail,
         });
       }
@@ -145,19 +147,6 @@ async function handleCommand(action, payload) {
       return callYtm('POST', '/next');
     }
     return callYtm('PATCH', '/queue', { index });
-  }
-
-  if (action === 'load-playlist') {
-    const ids = PRESET_PLAYLISTS[payload.name];
-    if (!ids || ids.length === 0) {
-      return { ok: false, status: 404, data: { error: `Unknown playlist: ${payload.name}` } };
-    }
-    await callYtm('DELETE', '/queue');
-    for (const videoId of ids) {
-      await callYtm('POST', '/queue', { videoId, insertPosition: 'INSERT_AT_END' });
-    }
-    await callYtm('PATCH', '/queue', { index: 0 });
-    return callYtm('POST', '/play');
   }
 
   const def = ACTIONS[action];
@@ -213,7 +202,6 @@ setInterval(async () => {
       type: 'state',
       song: song.data,
       volume: volume.ok ? volume.data : undefined,
-      playlists: Object.keys(PRESET_PLAYLISTS),
     });
     for (const c of controllers) {
       if (c.readyState === c.OPEN) c.send(payload);

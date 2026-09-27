@@ -1,0 +1,274 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>YTM Remote</title>
+<style>
+  body{font-family:system-ui,sans-serif;background:#111;color:#eee;margin:0;padding:24px;max-width:420px;margin-inline:auto}
+  h1{font-size:18px;opacity:.7;font-weight:600;display:flex;justify-content:space-between;align-items:center}
+  h1 button{background:none;border:none;color:#eee;font-size:18px;padding:4px;opacity:.6}
+  #song{font-size:20px;margin:16px 0;min-height:28px}
+  .row{display:flex;gap:12px;justify-content:center;margin:16px 0}
+  button{background:#222;border:1px solid #444;color:#eee;padding:12px 18px;border-radius:8px;font-size:18px}
+  button:active{background:#333}
+  input[type=range]{width:100%}
+  input[type=text]{width:100%;padding:10px;border-radius:8px;border:1px solid #444;background:#1a1a1a;color:#eee;box-sizing:border-box;margin-top:20px}
+  select{width:100%;padding:10px;border-radius:8px;border:1px solid #444;background:#1a1a1a;color:#eee;margin-top:8px}
+  ul#results{list-style:none;padding:0;margin:12px 0 0}
+  ul#results li{padding:10px;border-bottom:1px solid #292929;display:flex;justify-content:space-between;align-items:center;gap:8px}
+  ul#results li .meta{flex:1;min-width:0}
+  ul#results li button{padding:6px 12px;font-size:14px}
+  h2{font-size:13px;opacity:.5;margin:20px 0 4px;text-transform:uppercase;letter-spacing:.05em}
+  #status{font-size:12px;opacity:.6;margin-top:24px;text-align:center}
+  #app{display:none}
+  #settings label{font-size:12px;opacity:.6;display:block;margin-top:14px}
+  #settings input{margin-top:4px}
+  #settings .row{margin-top:20px}
+  #settingsError{color:#f66;font-size:13px;margin-top:12px;min-height:16px}
+</style>
+</head>
+<body>
+<h1>YouTube Music Remote <button id="settingsBtn" title="Settings">⚙️</button></h1>
+
+<div id="settings">
+  <p style="font-size:13px;opacity:.7">Paste in the address and token from your own relay/local-server setup. This is saved only on this device.</p>
+  <label for="urlInput">Server address — paste exactly what cloudflared/your host gave you</label>
+  <input type="text" id="urlInput" placeholder="https://your-tunnel-host.trycloudflare.com">
+  <label for="tokenInput">Control token</label>
+  <input type="text" id="tokenInput" placeholder="your-control-token">
+  <div class="row">
+    <button id="saveBtn">Save &amp; Connect</button>
+  </div>
+  <div id="settingsError"></div>
+</div>
+
+<div id="app">
+<img id="albumArt" style="width:100%;border-radius:10px;display:none;object-fit:cover;aspect-ratio:1/1" alt="">
+<div id="song">Connecting…</div>
+<input type="range" id="seek" min="0" max="100" value="0">
+<div id="time" style="display:flex;justify-content:space-between;font-size:12px;opacity:.6;margin-top:2px">
+  <span id="timeElapsed">0:00</span>
+  <span id="timeTotal">0:00</span>
+</div>
+<div class="row">
+  <button id="prev">⏮</button>
+  <button id="playpause">⏯</button>
+  <button id="next">⏭</button>
+</div>
+<div class="row">
+  <button id="shuffle">🔀 Shuffle</button>
+</div>
+
+<h2>Volume</h2>
+<div class="row" style="align-items:center;gap:10px">
+  <span>🔈</span>
+  <input type="range" id="volume" min="0" max="100" value="50" style="flex:1">
+  <span>🔊</span>
+</div>
+
+<h2>Search</h2>
+<input type="text" id="search" placeholder="Search for a song…">
+<ul id="results"></ul>
+
+<div id="status">Connecting…</div>
+</div>
+
+<script>
+let ws;
+let RELAY_URL = '';
+let CONTROL_TOKEN = '';
+
+function loadSavedConfig() {
+  try {
+    RELAY_URL = localStorage.getItem('ytm_relay_url') || '';
+    CONTROL_TOKEN = localStorage.getItem('ytm_control_token') || '';
+  } catch {
+    // localStorage unavailable (e.g. private browsing) - just use the in-memory blanks
+  }
+}
+
+function showSettings(show) {
+  document.getElementById('settings').style.display = show ? 'block' : 'none';
+  document.getElementById('app').style.display = show ? 'none' : 'block';
+}
+
+document.getElementById('settingsBtn').onclick = () => {
+  document.getElementById('urlInput').value = RELAY_URL;
+  document.getElementById('tokenInput').value = CONTROL_TOKEN;
+  document.getElementById('settingsError').textContent = '';
+  showSettings(true);
+};
+
+function normalizeRelayUrl(input) {
+  let url = input.trim();
+  if (!url) return null;
+  // Accept whatever cloudflared / the browser address bar gives you.
+  url = url.replace(/^http:\/\//i, 'ws://').replace(/^https:\/\//i, 'wss://');
+  if (!/^wss?:\/\//i.test(url)) return null;
+  url = url.replace(/\/+$/, ''); // strip trailing slash(es)
+  if (!/\/control$/i.test(url)) url += '/control';
+  return url;
+}
+
+document.getElementById('saveBtn').onclick = () => {
+  const rawUrl = document.getElementById('urlInput').value;
+  const token = document.getElementById('tokenInput').value.trim();
+  const url = normalizeRelayUrl(rawUrl);
+  if (!url) {
+    document.getElementById('settingsError').textContent = 'Paste the address your tunnel gave you (e.g. https://something.trycloudflare.com).';
+    return;
+  }
+  if (!token) {
+    document.getElementById('settingsError').textContent = 'Enter the control token too.';
+    return;
+  }
+  RELAY_URL = url;
+  CONTROL_TOKEN = token;
+  try {
+    localStorage.setItem('ytm_relay_url', RELAY_URL);
+    localStorage.setItem('ytm_control_token', CONTROL_TOKEN);
+  } catch {
+    // ignore - values still work for this session even if they can't be saved
+  }
+  showSettings(false);
+  if (ws) ws.close();
+  connect();
+};
+
+function connect() {
+  if (!RELAY_URL || !CONTROL_TOKEN) { showSettings(true); return; }
+  ws = new WebSocket(`${RELAY_URL}?token=${CONTROL_TOKEN}`);
+  ws.onopen = () => setStatus('Connected to relay');
+  ws.onclose = () => { setStatus('Disconnected — retrying…'); setTimeout(connect, 3000); };
+  ws.onerror = () => setStatus('Connection error');
+  ws.onmessage = (ev) => {
+    const msg = JSON.parse(ev.data);
+    if (msg.type === 'agent-status') {
+      setStatus(msg.online ? 'Playback device online' : 'Playback device offline');
+    } else if (msg.type === 'state') {
+      if (msg.song) renderSong(msg.song);
+      if (msg.volume && typeof msg.volume.state === 'number') {
+        const vol = document.getElementById('volume');
+        if (!vol.dragging && Date.now() - lastVolumeChange > 1500) {
+          vol.value = msg.volume.state;
+        }
+      }
+    } else if (msg.type === 'response' && msg.data && msg.data.songs) {
+      renderResults(msg.data.songs);
+    } else if (msg.type === 'error') {
+      setStatus(msg.message);
+    }
+  };
+}
+
+function setStatus(text) { document.getElementById('status').textContent = text; }
+
+function formatTime(totalSeconds) {
+  const s = Math.max(0, Math.round(totalSeconds || 0));
+  const m = Math.floor(s / 60);
+  const sec = s % 60;
+  return `${m}:${sec.toString().padStart(2, '0')}`;
+}
+
+function renderSong(song) {
+  const title = song.title || song.name || '—';
+  const artist = song.artist || '';
+  document.getElementById('song').textContent = artist ? `${title} — ${artist}` : title;
+  const art = document.getElementById('albumArt');
+  const artUrl = song.imageSrc || song.image || song.thumbnail || song.cover;
+  if (artUrl) {
+    if (art.src !== artUrl) art.src = artUrl;
+    art.style.display = 'block';
+  } else {
+    art.style.display = 'none';
+  }
+  if (typeof song.elapsedSeconds === 'number' && typeof song.songDuration === 'number' && song.songDuration > 0) {
+    const el = document.getElementById('seek');
+    el.max = song.songDuration;
+    if (!el.dragging) {
+      el.value = song.elapsedSeconds;
+      document.getElementById('timeElapsed').textContent = formatTime(song.elapsedSeconds);
+    }
+    document.getElementById('timeTotal').textContent = formatTime(song.songDuration);
+  }
+}
+
+function renderResults(songs) {
+  const list = document.getElementById('results');
+  list.innerHTML = '';
+  for (const s of songs) {
+    const li = document.createElement('li');
+    if (s.thumbnail) {
+      const img = document.createElement('img');
+      img.src = s.thumbnail;
+      img.style.cssText = 'width:44px;height:44px;border-radius:6px;object-fit:cover;flex-shrink:0';
+      li.appendChild(img);
+    }
+    const meta = document.createElement('div');
+    meta.className = 'meta';
+    const titleLine = document.createElement('div');
+    titleLine.style.cssText = 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
+    titleLine.textContent = s.artist ? `${s.title} — ${s.artist}` : s.title;
+    const typeLine = document.createElement('div');
+    typeLine.style.cssText = 'font-size:11px;opacity:.55;margin-top:2px';
+    typeLine.textContent = s.type === 'video' ? '🎬 Video' : '🎵 Song';
+    meta.append(titleLine, typeLine);
+    const btn = document.createElement('button');
+    btn.textContent = '▶︎';
+    btn.onclick = () => send('play-video', { videoId: s.videoId });
+    li.append(meta, btn);
+    list.appendChild(li);
+  }
+}
+
+function send(action, payload) {
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify({ type: 'command', id: Date.now(), action, payload }));
+  }
+}
+
+document.getElementById('playpause').onclick = () => send('play-pause');
+document.getElementById('next').onclick = () => send('next');
+document.getElementById('prev').onclick = () => send('previous');
+document.getElementById('shuffle').onclick = () => send('shuffle');
+
+let searchTimer;
+document.getElementById('search').addEventListener('input', (e) => {
+  clearTimeout(searchTimer);
+  const q = e.target.value.trim();
+  if (!q) { document.getElementById('results').innerHTML = ''; return; }
+  searchTimer = setTimeout(() => send('search', { query: q }), 400);
+});
+
+const volume = document.getElementById('volume');
+let lastVolumeChange = 0;
+volume.addEventListener('mousedown', () => volume.dragging = true);
+volume.addEventListener('touchstart', () => volume.dragging = true);
+volume.addEventListener('input', () => {
+  lastVolumeChange = Date.now();
+  send('volume', { level: Number(volume.value) });
+});
+volume.addEventListener('change', () => volume.dragging = false);
+
+const seek = document.getElementById('seek');
+seek.addEventListener('mousedown', () => seek.dragging = true);
+seek.addEventListener('touchstart', () => seek.dragging = true);
+seek.addEventListener('input', () => {
+  document.getElementById('timeElapsed').textContent = formatTime(Number(seek.value));
+});
+seek.addEventListener('change', () => {
+  send('seek', { seconds: Number(seek.value) });
+  seek.dragging = false;
+});
+
+loadSavedConfig();
+if (RELAY_URL && CONTROL_TOKEN) {
+  showSettings(false);
+  connect();
+} else {
+  showSettings(true);
+}
+</script>
+</body>
+</html>
