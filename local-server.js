@@ -123,6 +123,29 @@ function extractQueueVideoIds(data) {
   });
 }
 
+// Parses the queue into a flat, displayable list: {index, videoId, title,
+// artist, thumbnail} per item, in queue order.
+function extractQueueItems(data) {
+  const items = data?.items || [];
+  return items
+    .map((item, index) => {
+      const r =
+        item.playlistPanelVideoRenderer ||
+        item.playlistPanelVideoWrapperRenderer?.primaryRenderer?.playlistPanelVideoRenderer;
+      if (!r || !r.videoId) return null;
+      const title = r.title?.runs?.map((run) => run.text).join('') || 'Unknown title';
+      const bylineRuns = r.longBylineText?.runs || r.shortBylineText?.runs || [];
+      const artist = (bylineRuns.map((run) => run.text).join('').split(' • ')[0] || '').trim();
+      const thumbs = r.thumbnail?.thumbnails;
+      const thumbnail =
+        thumbs && thumbs.length
+          ? thumbs.reduce((biggest, t) => (t.width > biggest.width ? t : biggest)).url
+          : null;
+      return { index, videoId: r.videoId, title, artist, thumbnail };
+    })
+    .filter(Boolean);
+}
+
 let playVideoQueue = Promise.resolve();
 
 function playVideo(videoId) {
@@ -156,6 +179,22 @@ async function handleCommand(action, payload) {
 
   if (action === 'play-video') {
     return playVideo(payload.videoId);
+  }
+
+  if (action === 'get-queue-list') {
+    const [queueRes, songRes] = await Promise.all([
+      callYtm('GET', '/queue'),
+      callYtm('GET', '/song'),
+    ]);
+    if (!queueRes.ok) return queueRes;
+    return {
+      ok: true,
+      status: 200,
+      data: {
+        queue: extractQueueItems(queueRes.data),
+        currentVideoId: songRes.ok ? songRes.data?.videoId : undefined,
+      },
+    };
   }
 
   const def = ACTIONS[action];
@@ -201,7 +240,7 @@ wss.on('connection', (ws) => {
   });
 });
 
-// Push now-playing state to any connected controllers every couple of seconds.
+// Push now-playing state to any connected controllers every second.
 setInterval(async () => {
   if (controllers.size === 0) return;
   try {
@@ -218,6 +257,6 @@ setInterval(async () => {
   } catch {
     // Pear Desktop might just be closed right now; ignore and retry next tick
   }
-}, 2000);
+}, 1000);
 
 server.listen(PORT, () => console.log(`Local server listening on port ${PORT}`));
