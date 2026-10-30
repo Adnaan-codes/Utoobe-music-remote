@@ -15,10 +15,12 @@
   input[type=range]{width:100%}
   input[type=text]{width:100%;padding:10px;border-radius:8px;border:1px solid #444;background:#1a1a1a;color:#eee;box-sizing:border-box;margin-top:20px}
   select{width:100%;padding:10px;border-radius:8px;border:1px solid #444;background:#1a1a1a;color:#eee;margin-top:8px}
-  ul#results{list-style:none;padding:0;margin:12px 0 0}
-  ul#results li{padding:10px;border-bottom:1px solid #292929;display:flex;justify-content:space-between;align-items:center;gap:8px}
-  ul#results li .meta{flex:1;min-width:0}
-  ul#results li button{padding:6px 12px;font-size:14px}
+  ul#results, ul#queueList{list-style:none;padding:0;margin:12px 0 0}
+  ul#results li, ul#queueList li{padding:10px;border-bottom:1px solid #292929;display:flex;justify-content:space-between;align-items:center;gap:8px}
+  ul#results li .meta, ul#queueList li .meta{flex:1;min-width:0}
+  ul#results li button, ul#queueList li button{padding:6px 12px;font-size:14px}
+  ul#queueList li.current{background:#1d2b1d}
+  ul#queueList li .meta .titleLine{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   h2{font-size:13px;opacity:.5;margin:20px 0 4px;text-transform:uppercase;letter-spacing:.05em}
   #status{font-size:12px;opacity:.6;margin-top:24px;text-align:center}
   #app{display:none}
@@ -44,6 +46,9 @@
 </div>
 
 <div id="app">
+<input type="text" id="search" placeholder="Search for a song…" style="margin-top:8px">
+<ul id="results"></ul>
+
 <img id="albumArt" style="width:100%;border-radius:10px;display:none;object-fit:cover;aspect-ratio:1/1" alt="">
 <div id="song">Connecting…</div>
 <input type="range" id="seek" min="0" max="100" value="0">
@@ -67,9 +72,8 @@
   <span>🔊</span>
 </div>
 
-<h2>Search</h2>
-<input type="text" id="search" placeholder="Search for a song…">
-<ul id="results"></ul>
+<h2>Queue <button id="refreshQueue" style="font-size:12px;padding:4px 10px;margin-left:6px">Refresh</button> <button id="clearQueue" style="font-size:12px;padding:4px 10px">Clear</button></h2>
+<ul id="queueList"></ul>
 
 <div id="status">Connecting…</div>
 </div>
@@ -139,7 +143,7 @@ document.getElementById('saveBtn').onclick = () => {
 function connect() {
   if (!RELAY_URL || !CONTROL_TOKEN) { showSettings(true); return; }
   ws = new WebSocket(`${RELAY_URL}?token=${CONTROL_TOKEN}`);
-  ws.onopen = () => setStatus('Connected to relay');
+  ws.onopen = () => { setStatus('Connected to relay'); send('get-queue-list'); };
   ws.onclose = () => { setStatus('Disconnected — retrying…'); setTimeout(connect, 3000); };
   ws.onerror = () => setStatus('Connection error');
   ws.onmessage = (ev) => {
@@ -156,6 +160,8 @@ function connect() {
       }
     } else if (msg.type === 'response' && msg.data && msg.data.songs) {
       renderResults(msg.data.songs);
+    } else if (msg.type === 'response' && msg.data && msg.data.queue) {
+      renderQueue(msg.data.queue, msg.data.currentVideoId);
     } else if (msg.type === 'error') {
       setStatus(msg.message);
     }
@@ -194,6 +200,43 @@ function renderSong(song) {
   }
 }
 
+function renderQueue(items, currentVideoId) {
+  const list = document.getElementById('queueList');
+  list.innerHTML = '';
+  for (const item of items) {
+    const li = document.createElement('li');
+    if (item.videoId === currentVideoId) li.classList.add('current');
+    if (item.thumbnail) {
+      const img = document.createElement('img');
+      img.src = item.thumbnail;
+      img.style.cssText = 'width:44px;height:44px;border-radius:6px;object-fit:cover;flex-shrink:0';
+      li.appendChild(img);
+    }
+    const meta = document.createElement('div');
+    meta.className = 'meta';
+    const titleLine = document.createElement('div');
+    titleLine.className = 'titleLine';
+    titleLine.textContent = item.artist ? `${item.title} — ${item.artist}` : item.title;
+    meta.appendChild(titleLine);
+    const typeLine = document.createElement('div');
+    typeLine.style.cssText = 'font-size:11px;opacity:.55;margin-top:2px';
+    const typeLabel = item.type === 'video' ? '🎬 Video' : '🎵 Song';
+    typeLine.textContent = item.videoId === currentVideoId ? `▶ Now playing · ${typeLabel}` : typeLabel;
+    meta.appendChild(typeLine);
+    li.appendChild(meta);
+    if (item.videoId !== currentVideoId) {
+      const btn = document.createElement('button');
+      btn.textContent = '▶︎';
+      btn.onclick = () => {
+        send('set-queue-index', { index: item.index });
+        setTimeout(() => send('get-queue-list'), 800);
+      };
+      li.appendChild(btn);
+    }
+    list.appendChild(li);
+  }
+}
+
 function renderResults(songs) {
   const list = document.getElementById('results');
   list.innerHTML = '';
@@ -216,7 +259,10 @@ function renderResults(songs) {
     meta.append(titleLine, typeLine);
     const btn = document.createElement('button');
     btn.textContent = '▶︎';
-    btn.onclick = () => send('play-video', { videoId: s.videoId });
+    btn.onclick = () => {
+      send('play-video', { videoId: s.videoId });
+      setTimeout(() => send('get-queue-list'), 1200);
+    };
     li.append(meta, btn);
     list.appendChild(li);
   }
@@ -232,6 +278,12 @@ document.getElementById('playpause').onclick = () => send('play-pause');
 document.getElementById('next').onclick = () => send('next');
 document.getElementById('prev').onclick = () => send('previous');
 document.getElementById('shuffle').onclick = () => send('shuffle');
+
+document.getElementById('refreshQueue').onclick = () => send('get-queue-list');
+document.getElementById('clearQueue').onclick = () => {
+  send('clear-queue');
+  setTimeout(() => send('get-queue-list'), 300);
+};
 
 let searchTimer;
 document.getElementById('search').addEventListener('input', (e) => {
