@@ -1,7 +1,0 @@
-cmd
-
- $env:CONTROL_TOKEN="k9szep5lvrdnu1ifytcxm04bjh2wag83"
-   npm start
-
-
-   cloudflared tunnel --url http://localhost:3000
